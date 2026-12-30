@@ -4382,31 +4382,6 @@ index c0910d1..635d5e7 100644
                  }
                  // Visible before their `DllMain`s run, which may load more.
                  mapped.extend(new.iter().cloned());
-diff --git a/apps/larp/src/shader_manifest.rs b/apps/larp/src/shader_manifest.rs
-index 13f034d..3f5a7de 100644
---- a/apps/larp/src/shader_manifest.rs
-+++ b/apps/larp/src/shader_manifest.rs
-@@ -396,11 +396,15 @@ fn compare(old: &Manifest, new: &Manifest) -> bool {
- }
- 
- pub(crate) fn key(diff: Option<PathBuf>, require_equal: bool) -> Result<()> {
--    let table = key::manifest().context("missing or invalid embedded translation manifest")?;
--    ensure!(
--        table.sources == key::SOURCES_DIGEST,
--        "stale embedded translation manifest"
--    );
-+    let table = key::manifest().context(
-+        format!("IVYDIAG manifest parse returned None; compiled_sources={}", key::SOURCES_DIGEST)
-+    )?;
-+    if table.sources != key::SOURCES_DIGEST {
-+        anyhow::bail!(
-+            "IVYDIAG stale manifest: table_sources={} compiled_sources={}",
-+            table.sources, key::SOURCES_DIGEST
-+        );
-+    }
-     if let Some(dir) = diff {
-         let (text, packed, ids) = key::read_directory(&dir).map_err(anyhow::Error::msg)?;
-         let previous = Manifest::parse(&text, &packed, &ids).map_err(anyhow::Error::msg)?;
 diff --git a/crates/larp-loader/src/console_insn.rs b/crates/larp-loader/src/console_insn.rs
 index 22d4e73..812c8ea 100644
 --- a/crates/larp-loader/src/console_insn.rs
@@ -5570,7 +5545,7 @@ index b40fea5..c8c3579 100644
  zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
  walkdir = "2.5.1"
 diff --git a/native/crates/hustler-pc/src/start.rs b/native/crates/hustler-pc/src/start.rs
-index 9387e45..88c259e 100644
+index 9387e45..bbee17a 100644
 --- a/native/crates/hustler-pc/src/start.rs
 +++ b/native/crates/hustler-pc/src/start.rs
 @@ -293,6 +293,15 @@ fn set_up() -> Result<Option<usize>, String> {
@@ -5582,7 +5557,7 @@ index 9387e45..88c259e 100644
 +    // SAFETY: mapped images, all hooks placed, no title thread started yet.
 +    unsafe {
 +        larp_loader::ivy_bridge::install_image(title::PROGRAM, &image).map_err(said)?;
-+        for (name, library) in &libraries {
++        for (name, library) in libraries {
 +            larp_loader::ivy_bridge::install_image(name, library).map_err(said)?;
 +        }
 +    }
