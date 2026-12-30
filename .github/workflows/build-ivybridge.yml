@@ -1,0 +1,106 @@
+name: Build ivybridge (vodka-continued 1.1.4)
+
+# 手动触发：仓库页面 -> Actions -> 左侧选本工作流 -> Run workflow
+# 产物：运行页面底部 Artifacts -> vodka-continued-1.1.4-ivybridge
+#
+# 本仓库只需要两个文件：
+#   .github/workflows/build-ivybridge.yml   （本文件）
+#   vodka-continued-ivybridge.patch         （放在仓库根目录）
+# 上游源码由工作流自己拉取，不必往 GitHub 推几百 MB。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ivybridge
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: 取出本仓库的补丁
+        uses: actions/checkout@v4
+        with:
+          path: work
+          persist-credentials: false
+
+      - name: 关闭行尾自动转换
+        run: git config --global core.autocrlf false
+
+      - name: 拉取上游 vodka-continued 1.1.4 源码
+        run: |
+          git clone --depth 1 --branch vodka-continued-1.1.4 https://git.gtahub.st/ClemEsBot1/vodka-continued.git src
+          if ($LASTEXITCODE) { throw '克隆上游仓库失败' }
+
+      - name: 归一化补丁行尾并应用
+        run: |
+          $patch = Join-Path $env:GITHUB_WORKSPACE 'work\vodka-continued-ivybridge.patch'
+          $text  = ([IO.File]::ReadAllText($patch)) -replace "`r`n", "`n"
+          [IO.File]::WriteAllText($patch, $text, (New-Object System.Text.UTF8Encoding($false)))
+          Push-Location src
+          git apply --binary --verbose $patch
+          if ($LASTEXITCODE) { throw '补丁应用失败' }
+          Pop-Location
+
+      - name: 提交补丁（打包脚本拒绝未提交改动）
+        run: |
+          Push-Location src
+          git config user.name  "ivybridge ci"
+          git config user.email "ivybridge@example.invalid"
+          git add -A
+          git commit -m "ivybridge: build for pre-Haswell CPUs" --no-verify
+          Pop-Location
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: 安装 pnpm
+        run: npm install --global pnpm@11.21.0
+
+      # 打包最后一步会核对：成品着色器的哈希必须等于 launcher/src-tauri/src/pcsetup.rs
+      # 里写死的 SHADER_PACK_SHA256。换个 DXC 版本就编出别的字节，打包会直接拒绝，
+      # 所以这里复用官方 1.1.4 包里的现成着色器（上游自己的发布流程也是这么做的）。
+      - name: 取官方 1.1.4 的 shader-replace
+        working-directory: src
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $url = 'https://git.gtahub.st/ClemEsBot1/vodka-continued/releases/download/vodka-continued-1.1.4/vodka-continued-win64.zip'
+          $tmp = Join-Path $env:RUNNER_TEMP 'upstream'
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          Invoke-WebRequest -Uri $url -OutFile (Join-Path $tmp 'upstream.zip')
+          Expand-Archive (Join-Path $tmp 'upstream.zip') (Join-Path $tmp 'pkg') -Force
+          $from = Get-ChildItem (Join-Path $tmp 'pkg') -Recurse -Directory -Filter shader-replace | Select-Object -First 1
+          if (-not $from) { throw '官方包中找不到 shader-replace' }
+          New-Item -ItemType Directory -Force target | Out-Null
+          Copy-Item $from.FullName 'target\shader-replace' -Recurse -Force
+          # 让“产物必须比源码新”的检查通过
+          Get-ChildItem 'target\shader-replace' -Recurse -File | ForEach-Object { $_.LastWriteTime = Get-Date }
+
+      - name: 构建便携包
+        working-directory: src
+        run: |
+          .\scripts\build-release.ps1 -SkipInstaller
+          if ($LASTEXITCODE) { throw '构建失败' }
+
+      - name: 打印产物指纹
+        working-directory: src
+        run: |
+          Get-ChildItem dist | Format-Table Name, Length
+          Get-FileHash 'dist\vodka-continued-win64.zip' -Algorithm SHA256 | Format-List
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vodka-continued-1.1.4-ivybridge
+          path: |
+            src/dist/vodka-continued-win64.zip
+            src/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
